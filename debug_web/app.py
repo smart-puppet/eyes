@@ -1298,11 +1298,11 @@ class LanguageRequest(BaseModel):
 
 
 class MicRequest(BaseModel):
-    percent: int = Field(..., ge=0, le=150)
+    percent: int = Field(..., ge=0, le=100)
 
 
 class SpeakerRequest(BaseModel):
-    percent: int = Field(..., ge=0, le=150)
+    percent: int = Field(..., ge=0, le=100)
 
 
 class SpeedsRequest(BaseModel):

@@ -11,7 +11,7 @@ from typing import Any, Optional
 _VOLUME_PCT_RE = re.compile(r"/\s*(\d+)%")
 _MUTE_RE = re.compile(r"Mute:\s*(yes|no)", re.IGNORECASE)
 MIC_MIN_PERCENT = 0
-MIC_MAX_PERCENT = 150
+MIC_MAX_PERCENT = 100
 _RESPEAKER_MARKERS = ("respeaker", "xvf3800", "seeed")
 
 
