@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -120,6 +121,36 @@ def _write_saved_language(config_dir: Path, language: str) -> Path:
   tmp.write_text(code + "\n", encoding="utf-8")
   tmp.replace(path)
   return path
+
+def _find_brain_pids() -> List[int]:
+  """Return PIDs of running puppet.main processes owned by the current user."""
+  uid = os.getuid()
+  self_pid = os.getpid()
+  pids: List[int] = []
+  proc = Path("/proc")
+  if not proc.is_dir():
+    return pids
+  for entry in proc.iterdir():
+    if not entry.name.isdigit():
+      continue
+    pid = int(entry.name)
+    if pid == self_pid:
+      continue
+    try:
+      if entry.stat().st_uid != uid:
+        continue
+      raw = (entry / "cmdline").read_bytes()
+    except OSError:
+      continue
+    if not raw:
+      continue
+    argv = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\0") if part]
+    for i in range(len(argv) - 1):
+      if argv[i] == "-m" and argv[i + 1] == "puppet.main":
+        pids.append(pid)
+        break
+  return sorted(pids)
+
 
 
 def _lan_ipv4s() -> List[str]:
@@ -1538,6 +1569,43 @@ def api_set_language(body: LanguageRequest) -> Dict[str, Any]:
         "file": str(path),
         "applies": "brain_start",
         "note": "Takes effect the next time brain starts",
+    }
+
+
+@app.get("/api/brain/status")
+def api_brain_status() -> Dict[str, Any]:
+    pids = _find_brain_pids()
+    language, _ = _read_saved_language(_brain_config_dir())
+    return {
+        "ok": True,
+        "running": bool(pids),
+        "pids": pids,
+        "language": language,
+    }
+
+
+@app.post("/api/brain/restart")
+def api_brain_restart() -> Dict[str, Any]:
+    pids = _find_brain_pids()
+    if not pids:
+        raise HTTPException(404, "puppet-brain is not running")
+    signaled: List[int] = []
+    errors: List[str] = []
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGUSR1)
+            signaled.append(pid)
+        except OSError as exc:
+            errors.append(f"{pid}: {exc}")
+    if not signaled:
+        raise HTTPException(500, "could not signal puppet-brain: " + "; ".join(errors))
+    language, _ = _read_saved_language(_brain_config_dir())
+    logger.info("Requested brain restart via SIGUSR1 (pids=%s, saved_language=%s)", signaled, language)
+    return {
+        "ok": True,
+        "pids": signaled,
+        "language": language,
+        "note": "Restarting brain (~15s to reload models)…",
     }
 
 

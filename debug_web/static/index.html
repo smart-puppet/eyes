@@ -368,6 +368,26 @@
       color: var(--ink);
     }
     .lang-chip.active strong { color: var(--accent); }
+    .restart-btn {
+      padding: 0.36rem 0.72rem;
+      border-radius: 0.6rem;
+      border: 1px solid var(--border);
+      background: var(--btn);
+      color: var(--ink);
+      cursor: pointer;
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      transition: background 80ms ease, border-color 80ms ease, color 80ms ease;
+    }
+    .restart-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .restart-btn.pending {
+      border-color: var(--accent);
+      background: #27372e;
+      color: var(--accent);
+    }
+    .restart-btn:active:not(:disabled) { background: var(--btn-active); color: #fff; }
+    .restart-btn:disabled { opacity: 0.6; cursor: wait; }
     .lang-note {
       font-size: 0.75rem;
       color: var(--muted);
@@ -397,6 +417,7 @@
         <button type="button" id="btnCancelPlay">Cancel</button>
       </div>
       <div class="toggle lang" id="langToggle" role="group" aria-label="Brain language"></div>
+      <button type="button" class="restart-btn" id="restartBrainBtn" title="Restart puppet-brain to apply the selected persona">Restart brain</button>
       <span class="lang-note" id="langNote">Language applies when brain starts</span>
     </div>
     <div class="lang-legend" id="langLegend" aria-label="Persona legend" hidden></div>
@@ -489,9 +510,11 @@
     const btnSeek = document.getElementById("btnSeek");
     const btnCancelPlay = document.getElementById("btnCancelPlay");
     const langToggle = document.getElementById("langToggle");
+    const restartBrainBtn = document.getElementById("restartBrainBtn");
     const langNote = document.getElementById("langNote");
     const langLegend = document.getElementById("langLegend");
     let languageProfiles = [];
+    let currentLanguageCode = "de_1";
     const speedEl = document.getElementById("speed");
     const ttlEl = document.getElementById("ttl");
     const speedVal = document.getElementById("speedVal");
@@ -618,9 +641,10 @@
       try {
         const res = await fetch("/api/language");
         const data = await res.json();
-        renderLanguageButtons(data.profiles || [], data.language || "de_1");
+        currentLanguageCode = data.language || "de_1";
+        renderLanguageButtons(data.profiles || [], currentLanguageCode);
         langNote.textContent = data.exists
-          ? "Saved " + languageSummary(data.language) + " — restart brain to apply"
+          ? "Saved " + languageSummary(currentLanguageCode)
           : "No file yet — brain starts in German until you pick one";
       } catch (e) {
         langNote.textContent = "Language: " + e.message;
@@ -628,15 +652,53 @@
     }
 
     async function setLanguage(code) {
+      currentLanguageCode = code;
       syncLanguage(code);
       try {
         await post("/api/language", { language: code });
-        langNote.textContent = "Saved " + languageSummary(code) + " — restart brain to apply";
+        restartBrainBtn.classList.add("pending");
+        langNote.textContent = "Saved " + languageSummary(code) + " — click Restart brain";
       } catch (e) {
         langNote.textContent = "Language error: " + e.message;
         await loadLanguage();
       }
     }
+
+    async function restartBrain() {
+      restartBrainBtn.disabled = true;
+      restartBrainBtn.classList.remove("pending");
+      restartBrainBtn.textContent = "Restarting…";
+      const target = languageSummary(currentLanguageCode);
+      langNote.textContent = "Restarting brain with " + target + " (~15s)…";
+      try {
+        const data = await post("/api/brain/restart", {});
+        const oldPids = new Set(data.pids || []);
+        const deadline = Date.now() + 25000;
+        let seenNew = false;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1500));
+          try {
+            const stRes = await fetch("/api/brain/status");
+            const st = await stRes.json();
+            const newPids = (st.pids || []).filter((p) => !oldPids.has(p));
+            if (newPids.length > 0) {
+              seenNew = true;
+              langNote.textContent = "Brain restarted (" + target + ") — loading models…";
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!seenNew) {
+          langNote.textContent = "Restart signal sent for " + target + " — check brain logs below";
+        }
+      } catch (e) {
+        langNote.textContent = "Restart error: " + e.message;
+      } finally {
+        restartBrainBtn.disabled = false;
+        restartBrainBtn.textContent = "Restart brain";
+      }
+    }
+    restartBrainBtn.addEventListener("click", restartBrain);
     loadLanguage();
 
     function showSpeeds(data) {
