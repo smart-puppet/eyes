@@ -284,6 +284,9 @@ class EyesStreamer:
         self._floor = FloorSmoother()
         self._play_mode = "idle"
         self._play_busy = False
+        self._mjpeg_viewers = 0
+        self._wake = threading.Event()
+        self._idle_grace_s = 3.0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -296,9 +299,23 @@ class EyesStreamer:
         self._running = False
         self._capture_pending.set()  # unblock waiters
         self._capture_done.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout=5.0)
             self._thread = None
+
+    def add_viewer(self) -> None:
+        with self._lock:
+            self._mjpeg_viewers += 1
+        self._wake.set()
+
+    def remove_viewer(self) -> None:
+        with self._lock:
+            self._mjpeg_viewers = max(0, self._mjpeg_viewers - 1)
+
+    def has_viewers(self) -> bool:
+        with self._lock:
+            return self._mjpeg_viewers > 0
 
     def set_overlay(self, enabled: bool) -> None:
         self.set_view("boxes" if enabled else "camera")
@@ -326,6 +343,7 @@ class EyesStreamer:
                 self._view = "camera"
                 self._hold_vis = None
         if prev != mode:
+            self._wake.set()
             logger.info("Play camera mode → %s busy=%s", mode, busy)
 
     def _want_nav(self) -> bool:
@@ -359,6 +377,7 @@ class EyesStreamer:
             self._capturing = True
         self._capture_done.clear()
         self._capture_pending.set()
+        self._wake.set()
         if not self._capture_done.wait(timeout):
             with self._lock:
                 self._capturing = False
@@ -665,8 +684,13 @@ class EyesStreamer:
         mode = "CAPTURE" if do_capture and capture_err is None else (
             "PAUSE" if busy else "LIVE"
         )
-        self._hud(vis, fps, f"{play_mode} DS", mode, show_ms)
-        self._publish_frame(vis, fps)
+        if self.has_viewers():
+            self._hud(vis, fps, f"{play_mode} DS", mode, show_ms)
+            self._publish_frame(vis, fps)
+        else:
+            with self._lock:
+                self._fps = float(fps)
+                self._frame_i += 1
         if not do_capture:
             time.sleep(0.01)
         return fps_n, fps_t0
@@ -819,8 +843,13 @@ class EyesStreamer:
         mode = "CAPTURE" if do_capture and capture_err is None else (
             "HOLD" if hold_vis is not None and view != "camera" else "LIVE"
         )
-        self._hud(vis, fps, f"{view} CV", mode, show_ms)
-        self._publish_frame(vis, fps)
+        if self.has_viewers():
+            self._hud(vis, fps, f"{view} CV", mode, show_ms)
+            self._publish_frame(vis, fps)
+        else:
+            with self._lock:
+                self._fps = float(fps)
+                self._frame_i += 1
         return fps_n, fps_t0
 
     def _close_engines(self, ocv: Dict[str, Any]) -> None:
@@ -840,6 +869,7 @@ class EyesStreamer:
         ocv: Dict[str, Any] = {"yolo": None, "depth": None, "loaded": False, "yolo_w": 640, "depth_h": 518}
         fps_t0 = time.perf_counter()
         fps_n = 0
+        last_active_at = 0.0
         try:
             while self._running:
                 if self._want_nav():
@@ -863,6 +893,17 @@ class EyesStreamer:
                         ds.stop()
                         ds = None
                         time.sleep(0.5)
+                    active = self.has_viewers() or self._capture_pending.is_set()
+                    if not active:
+                        if cap is not None and (time.monotonic() - last_active_at >= self._idle_grace_s):
+                            logger.info("OpenCV camera idle (no viewers) — releasing until needed")
+                            cap.release()
+                            cap = None
+                            with self._lock:
+                                self._fps = 0.0
+                        self._wake.wait(timeout=0.25)
+                        self._wake.clear()
+                        continue
                     if cap is None:
                         cap = self._open_opencv()
                         fps_t0 = time.perf_counter()
@@ -871,6 +912,7 @@ class EyesStreamer:
                             time.sleep(0.5)
                             continue
                     fps_n, fps_t0 = self._tick_opencv(cap, ocv, fps_n, fps_t0)
+                    last_active_at = time.monotonic()
         finally:
             if ds is not None:
                 ds.stop()
@@ -1541,17 +1583,21 @@ def stream_mjpg() -> StreamingResponse:
     boundary = "frame"
 
     def gen() -> Generator[bytes, None, None]:
-        last = b""
-        while True:
-            jpeg = streamer.jpeg_bytes() if streamer else b""
-            if jpeg and jpeg is not last:
-                last = jpeg
-                yield (
-                    f"--{boundary}\r\n"
-                    f"Content-Type: image/jpeg\r\n"
-                    f"Content-Length: {len(jpeg)}\r\n\r\n"
-                ).encode("ascii") + jpeg + b"\r\n"
-            time.sleep(0.02)
+        streamer.add_viewer()
+        try:
+            last = b""
+            while True:
+                jpeg = streamer.jpeg_bytes() if streamer else b""
+                if jpeg and jpeg is not last:
+                    last = jpeg
+                    yield (
+                        f"--{boundary}\r\n"
+                        f"Content-Type: image/jpeg\r\n"
+                        f"Content-Length: {len(jpeg)}\r\n\r\n"
+                    ).encode("ascii") + jpeg + b"\r\n"
+                time.sleep(0.02)
+        finally:
+            streamer.remove_viewer()
 
     return StreamingResponse(
         gen(),
