@@ -200,18 +200,22 @@ def _draw_detections(frame: np.ndarray, detections) -> None:
         )
 
 
-def _detections_to_objects(dets, frame_w: int) -> List[Dict[str, Any]]:
+def _detections_to_objects(dets, frame_w: int, frame_h: int = 480) -> List[Dict[str, Any]]:
     """Serialize YOLO detections for MQTT / LLM (plain JSON types)."""
     objects: List[Dict[str, Any]] = []
+    fw = max(float(frame_w), 1.0)
+    fh = max(float(frame_h), 1.0)
     for det in dets:
         cx = 0.5 * (det.x1 + det.x2)
-        t = cx / max(frame_w, 1)
+        t = cx / fw
         if t < 0.33:
             bearing = "left"
         elif t > 0.66:
             bearing = "right"
         else:
             bearing = "center"
+        cx_norm = max(-1.0, min(1.0, (t - 0.5) * 2.0))
+        bbox_h = max(0.0, min(1.0, float(det.y2 - det.y1) / fh))
         dist = det.distance_m
         objects.append(
             {
@@ -221,6 +225,8 @@ def _detections_to_objects(dets, frame_w: int) -> List[Dict[str, Any]]:
                 if dist is None or not np.isfinite(dist)
                 else round(float(dist), 2),
                 "bearing": bearing,
+                "cx": round(cx_norm, 3),
+                "bbox_h": round(bbox_h, 3),
             }
         )
     objects.sort(key=lambda o: (o["dist_m"] is None, o["dist_m"] or 99.0))
@@ -276,6 +282,8 @@ class EyesStreamer:
         self._frame_i = 0
         self._last_scene: Dict[str, Any] = {}
         self._hold_vis: Optional[np.ndarray] = None
+        self._hold_until: float = 0.0
+        self._restore_camera_after_hold: bool = False
         self._capturing = False
         self._capture_pending = threading.Event()
         self._capture_done = threading.Event()
@@ -361,10 +369,18 @@ class EyesStreamer:
         view: Optional[str] = None,
         req_id: Optional[str] = None,
         reset_floor: bool = False,
+        hold_s: float = 4.0,
     ) -> Dict[str, Any]:
         """Run one inference+publish cycle on the next camera frame."""
+        with self._lock:
+            prev_view = self._view
+            in_play = self._play_mode in ("follow", "seek")
         if view is not None:
             self.set_view(view)
+            if prev_view == "camera" and view != "camera" and not in_play:
+                with self._lock:
+                    self._restore_camera_after_hold = True
+                    self._hold_until = time.monotonic() + max(0.0, float(hold_s))
         with self._lock:
             if self._view == "camera":
                 return {
@@ -476,6 +492,8 @@ class EyesStreamer:
             self._pending_req_id = None
             if hold_vis is not None and capture_err is None:
                 self._hold_vis = hold_vis
+                if self._restore_camera_after_hold:
+                    self._hold_until = time.monotonic() + 4.0
             if scene_payload:
                 self._last_scene = scene_payload
             if capture_err is None:
@@ -564,7 +582,7 @@ class EyesStreamer:
             )
             hint = scene.payload.get("hint", "")
             scene_payload = dict(scene.payload)
-            scene_payload["objects"] = _detections_to_objects(dets, cap_frame.shape[1])
+            scene_payload["objects"] = _detections_to_objects(dets, cap_frame.shape[1], cap_frame.shape[0])
             with self._lock:
                 pending_id = self._pending_req_id
             if pending_id:
@@ -727,6 +745,17 @@ class EyesStreamer:
                 return fps_n, fps_t0
 
         with self._lock:
+            if (
+                not do_capture
+                and self._restore_camera_after_hold
+                and self._play_mode == "idle"
+                and self._hold_until > 0.0
+                and time.monotonic() >= self._hold_until
+            ):
+                self._view = "camera"
+                self._hold_vis = None
+                self._hold_until = 0.0
+                self._restore_camera_after_hold = False
             view = self._view
             hold_vis = self._hold_vis
         closest_m = float("nan")

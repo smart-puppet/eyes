@@ -335,6 +335,39 @@
       cursor: pointer;
     }
     .log-clear:active { background: var(--btn-active); color: #fff; }
+    .lang-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      align-items: center;
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .lang-legend[hidden] { display: none; }
+    .lang-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      cursor: pointer;
+      font: inherit;
+      transition: border-color 80ms ease, color 80ms ease, background 80ms ease;
+    }
+    .lang-chip strong {
+      color: var(--ink);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+    }
+    .lang-chip.active {
+      border-color: var(--accent);
+      background: #27372e;
+      color: var(--ink);
+    }
+    .lang-chip.active strong { color: var(--accent); }
     .lang-note {
       font-size: 0.75rem;
       color: var(--muted);
@@ -366,6 +399,7 @@
       <div class="toggle lang" id="langToggle" role="group" aria-label="Brain language"></div>
       <span class="lang-note" id="langNote">Language applies when brain starts</span>
     </div>
+    <div class="lang-legend" id="langLegend" aria-label="Persona legend" hidden></div>
 
     <div class="main">
       <div class="viewport">
@@ -456,6 +490,8 @@
     const btnCancelPlay = document.getElementById("btnCancelPlay");
     const langToggle = document.getElementById("langToggle");
     const langNote = document.getElementById("langNote");
+    const langLegend = document.getElementById("langLegend");
+    let languageProfiles = [];
     const speedEl = document.getElementById("speed");
     const ttlEl = document.getElementById("ttl");
     const speedVal = document.getElementById("speedVal");
@@ -523,9 +559,25 @@
     btnSeek.addEventListener("click", () => setPlay("seek"));
     btnCancelPlay.addEventListener("click", () => setPlay("idle"));
 
+    function personaShortLabel(profile) {
+      const raw = String((profile && profile.label) || "").trim();
+      if (!raw) return (profile && profile.id) || "";
+      const idx = raw.indexOf("·");
+      return idx >= 0 ? raw.slice(idx + 1).trim() : raw;
+    }
+
+    function languageSummary(code) {
+      const p = languageProfiles.find((item) => item.id === code);
+      if (!p) return String(code || "").toUpperCase();
+      const shortName = personaShortLabel(p);
+      return (p.button || p.id) + (shortName ? " (" + shortName + ")" : "");
+    }
+
     function renderLanguageButtons(profiles, active) {
+      languageProfiles = profiles || [];
       langToggle.replaceChildren();
-      (profiles || []).forEach((profile) => {
+      langLegend.replaceChildren();
+      languageProfiles.forEach((profile) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.dataset.lang = profile.id;
@@ -534,12 +586,31 @@
         btn.classList.toggle("active", profile.id === active);
         btn.addEventListener("click", () => setLanguage(profile.id));
         langToggle.appendChild(btn);
+
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "lang-chip";
+        chip.dataset.lang = profile.id;
+        chip.title = profile.label || profile.id;
+        chip.classList.toggle("active", profile.id === active);
+        const codeEl = document.createElement("strong");
+        codeEl.textContent = profile.button || profile.id;
+        const nameEl = document.createElement("span");
+        nameEl.textContent = personaShortLabel(profile);
+        chip.appendChild(codeEl);
+        chip.appendChild(nameEl);
+        chip.addEventListener("click", () => setLanguage(profile.id));
+        langLegend.appendChild(chip);
       });
+      langLegend.hidden = languageProfiles.length === 0;
     }
 
     function syncLanguage(code) {
       langToggle.querySelectorAll("button").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.lang === code);
+      });
+      langLegend.querySelectorAll(".lang-chip").forEach((chip) => {
+        chip.classList.toggle("active", chip.dataset.lang === code);
       });
     }
 
@@ -549,7 +620,7 @@
         const data = await res.json();
         renderLanguageButtons(data.profiles || [], data.language || "de_1");
         langNote.textContent = data.exists
-          ? "Saved " + String(data.language).toUpperCase() + " — restart brain to apply"
+          ? "Saved " + languageSummary(data.language) + " — restart brain to apply"
           : "No file yet — brain starts in German until you pick one";
       } catch (e) {
         langNote.textContent = "Language: " + e.message;
@@ -560,7 +631,7 @@
       syncLanguage(code);
       try {
         await post("/api/language", { language: code });
-        langNote.textContent = "Saved " + String(code).toUpperCase() + " — restart brain to apply";
+        langNote.textContent = "Saved " + languageSummary(code) + " — restart brain to apply";
       } catch (e) {
         langNote.textContent = "Language error: " + e.message;
         await loadLanguage();
