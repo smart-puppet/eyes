@@ -72,8 +72,8 @@ logger = logging.getLogger("eyes")
 LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_YOLO = ROOT / "models" / "yolo26n_fp16.engine"
-DEFAULT_DEPTH = ROOT / "models" / "dav2_metric_indoor_base_518_int8.engine"
-DEFAULT_DEPTH_CONFIG = ROOT / "deepstream" / "config_infer_dav2_metric_base.txt"
+DEFAULT_DEPTH = ROOT / "models" / "dav2_metric_indoor_small_518_int8.engine"
+DEFAULT_DEPTH_CONFIG = ROOT / "deepstream" / "config_infer_dav2_metric.txt"
 HB_PERIOD_S = 0.15
 LOG_MAX_BRAIN = 5000
 LOG_MAX_DRIVE = 500
@@ -360,6 +360,7 @@ class EyesStreamer:
         *,
         view: Optional[str] = None,
         req_id: Optional[str] = None,
+        reset_floor: bool = False,
     ) -> Dict[str, Any]:
         """Run one inference+publish cycle on the next camera frame."""
         if view is not None:
@@ -372,6 +373,8 @@ class EyesStreamer:
                 }
             if self._capturing or self._capture_pending.is_set():
                 return {"ok": False, "error": "capture already in progress"}
+            if reset_floor:
+                self._floor.reset()
             self._capture_error = None
             self._pending_req_id = req_id
             self._capturing = True
@@ -1284,7 +1287,10 @@ def _startup() -> None:
         req_id = payload.get("req_id")
         req_id_s = str(req_id) if req_id else None
         timeout = float(payload.get("timeout_s") or 60.0)
-        result = streamer.request_capture(timeout=timeout, view=view, req_id=req_id_s)
+        reset_floor = bool(payload.get("reset_floor", False))
+        result = streamer.request_capture(
+            timeout=timeout, view=view, req_id=req_id_s, reset_floor=reset_floor
+        )
         if not result.get("ok"):
             logger.warning("MQTT capture failed: %s", result.get("error"))
 

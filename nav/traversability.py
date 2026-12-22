@@ -493,6 +493,8 @@ def build_scene(
   objects: List[Dict[str, Any]] = []
   for det in detections:
     cx = 0.5 * (det.x1 + det.x2)
+    cx_norm = max(-1.0, min(1.0, (cx / max(float(fw), 1.0) - 0.5) * 2.0))
+    bbox_h = max(0.0, min(1.0, float(det.y2 - det.y1) / max(float(fh), 1.0)))
     objects.append(
       {
         "label": det.label,
@@ -501,6 +503,8 @@ def build_scene(
         if det.distance_m is None or not np.isfinite(det.distance_m)
         else round(float(det.distance_m), 2),
         "bearing": _bearing(cx, fw),
+        "cx": round(cx_norm, 3),
+        "bbox_h": round(bbox_h, 3),
       }
     )
   objects.sort(key=lambda o: (o["dist_m"] is None, o["dist_m"] or 99.0))
