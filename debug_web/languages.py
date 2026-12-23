@@ -37,6 +37,11 @@ def _overlay_dir(config_dir: Path) -> Path:
   return (config_dir / ".." / "brain").resolve()
 
 
+def brain_data_dir(config_dir: Path) -> Path:
+  """The brain's local data directory (persona overlays, memory, stories)."""
+  return _overlay_dir(config_dir)
+
+
 def _label_from_file(path: Path) -> str:
   try:
     text = path.read_text(encoding="utf-8")

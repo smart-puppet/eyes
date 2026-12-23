@@ -388,6 +388,8 @@
     }
     .restart-btn:active:not(:disabled) { background: var(--btn-active); color: #fff; }
     .restart-btn:disabled { opacity: 0.6; cursor: wait; }
+    .restart-btn.danger { color: #ff9a8f; }
+    .restart-btn.danger:hover:not(:disabled) { border-color: #ff6b5e; background: #3a2422; }
     .lang-note {
       font-size: 0.75rem;
       color: var(--muted);
@@ -418,6 +420,7 @@
       </div>
       <div class="toggle lang" id="langToggle" role="group" aria-label="Brain language"></div>
       <button type="button" class="restart-btn" id="restartBrainBtn" title="Restart puppet-brain to apply the selected persona">Restart brain</button>
+      <button type="button" class="restart-btn danger" id="forgetBtn" title="Delete everything the brain remembers about this child" hidden>Forget…</button>
       <span class="lang-note" id="langNote">Language applies when brain starts</span>
     </div>
     <div class="lang-legend" id="langLegend" aria-label="Persona legend" hidden></div>
@@ -511,6 +514,7 @@
     const btnCancelPlay = document.getElementById("btnCancelPlay");
     const langToggle = document.getElementById("langToggle");
     const restartBrainBtn = document.getElementById("restartBrainBtn");
+    const forgetBtn = document.getElementById("forgetBtn");
     const langNote = document.getElementById("langNote");
     const langLegend = document.getElementById("langLegend");
     let languageProfiles = [];
@@ -635,6 +639,48 @@
       langLegend.querySelectorAll(".lang-chip").forEach((chip) => {
         chip.classList.toggle("active", chip.dataset.lang === code);
       });
+      refreshForget(code);
+    }
+
+    // "Forget <child>…": only for personas that keep a memory.
+    async function refreshForget(code) {
+      forgetBtn.hidden = true;
+      try {
+        const res = await fetch("/api/memory?language=" + encodeURIComponent(code));
+        const data = await res.json();
+        if (code !== currentLanguageCode || !data.ok || !data.memory) return;
+        forgetBtn.textContent = "Forget " + data.name + "…";
+        forgetBtn.hidden = false;
+      } catch (_) {}
+    }
+
+    async function forgetChild() {
+      const code = currentLanguageCode;
+      let info;
+      try {
+        info = await (await fetch("/api/memory?language=" + encodeURIComponent(code))).json();
+      } catch (e) {
+        langNote.textContent = "Memory: " + e.message;
+        return;
+      }
+      if (!info.ok || !info.memory) return;
+      const warning =
+        "Forget everything about " + info.name + "?\n\n" +
+        "This deletes, for every language:\n" +
+        "  • " + info.facts + " remembered fact(s) about " + info.name + "\n" +
+        "  • the list of " + info.stories + " story(ies) already told\n" +
+        "  • the list of " + info.songs + " song(s) already sung\n\n" +
+        "It cannot be undone. The brain restarts (about 25 s).";
+      if (!window.confirm(warning)) return;
+      forgetBtn.disabled = true;
+      try {
+        const data = await post("/api/memory/reset", { language: code });
+        langNote.textContent = data.note || ("Memory of " + info.name + " cleared");
+      } catch (e) {
+        langNote.textContent = "Memory reset error: " + e.message;
+      } finally {
+        forgetBtn.disabled = false;
+      }
     }
 
     async function loadLanguage() {
@@ -643,6 +689,7 @@
         const data = await res.json();
         currentLanguageCode = data.language || "de_1";
         renderLanguageButtons(data.profiles || [], currentLanguageCode);
+        refreshForget(currentLanguageCode);
         langNote.textContent = data.exists
           ? "Saved " + languageSummary(currentLanguageCode)
           : "No file yet — brain starts in German until you pick one";
@@ -699,6 +746,7 @@
       }
     }
     restartBrainBtn.addEventListener("click", restartBrain);
+    forgetBtn.addEventListener("click", forgetChild);
     loadLanguage();
 
     function showSpeeds(data) {

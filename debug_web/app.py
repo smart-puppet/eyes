@@ -35,7 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 from mic_volume import get_default_mic, set_default_mic
 from speaker_volume import get_default_speaker, set_default_speaker
 from play_speeds import read_play_speeds, write_play_speeds
-from languages import list_language_profiles, parse_language_id
+from languages import brain_data_dir, list_language_profiles, parse_language_id
+from memory_reset import memory_summary, profile_child, request_reset
 sys.path.insert(0, str(ROOT))
 
 from camera import DEFAULT_PRODUCT_ID, DEFAULT_VENDOR_ID, find_video_device  # noqa: E402
@@ -1297,6 +1298,10 @@ class LanguageRequest(BaseModel):
     language: str = Field(..., pattern=r"^(en|fr|de)(_[1-9]\d*)?$")
 
 
+class MemoryResetRequest(BaseModel):
+    language: str = Field(..., pattern=r"^(en|fr|de)(_[1-9]\d*)?$")
+
+
 class MicRequest(BaseModel):
     percent: int = Field(..., ge=0, le=100)
 
@@ -1569,6 +1574,75 @@ def api_set_language(body: LanguageRequest) -> Dict[str, Any]:
         "file": str(path),
         "applies": "brain_start",
         "note": "Takes effect the next time brain starts",
+    }
+
+
+def _persona_child(language: str) -> tuple[Dict[str, Any], Optional[Dict[str, str]], Path]:
+    """(persona, the child it remembers or None, brain data dir) for a persona id."""
+    config_dir = _brain_config_dir()
+    code = parse_language_id(language) or language
+    persona = next((p for p in list_language_profiles(config_dir) if p["id"] == code), None)
+    if persona is None:
+        raise HTTPException(404, f"unknown persona {language}")
+    return persona, profile_child(Path(persona["file"])), brain_data_dir(config_dir)
+
+
+@app.get("/api/memory")
+def api_memory(language: str) -> Dict[str, Any]:
+    """What the brain has stored about the child of a persona (for the Forget button)."""
+    persona, child, brain_dir = _persona_child(language)
+    if child is None:
+        return {"ok": True, "language": persona["id"], "memory": False}
+    return {
+        "ok": True,
+        "language": persona["id"],
+        "memory": True,
+        **child,
+        **memory_summary(brain_dir, child["namespace"]),
+    }
+
+
+@app.post("/api/memory/reset")
+def api_memory_reset(body: MemoryResetRequest) -> Dict[str, Any]:
+    """Forget one child: remembered facts, stories already told, songs already sung.
+
+    The brain deletes them when it starts, so it is restarted here.
+    """
+    persona, child, brain_dir = _persona_child(body.language)
+    if child is None:
+        raise HTTPException(409, f"{persona['button']} keeps no memory")
+    summary = memory_summary(brain_dir, child["namespace"])
+    try:
+        request_reset(brain_dir, child["namespace"])
+    except OSError as exc:
+        raise HTTPException(500, f"could not write reset request: {exc}") from exc
+    signaled: List[int] = []
+    for pid in _find_brain_pids():
+        try:
+            os.kill(pid, signal.SIGUSR1)
+            signaled.append(pid)
+        except OSError as exc:
+            logger.warning("Could not signal puppet-brain %s: %s", pid, exc)
+    logger.warning(
+        "Memory reset requested for %s: %s facts, %s stories, %s songs (brain pids=%s)",
+        child["namespace"],
+        summary["facts"],
+        summary["stories"],
+        summary["songs"],
+        signaled,
+    )
+    return {
+        "ok": True,
+        "language": persona["id"],
+        **child,
+        **summary,
+        "pids": signaled,
+        "restarting": bool(signaled),
+        "note": (
+            "Brain restarting (~25s) with an empty memory for " + child["name"]
+            if signaled
+            else "Brain is not running — the memory is cleared when it next starts"
+        ),
     }
 
 
