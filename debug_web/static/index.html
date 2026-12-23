@@ -416,6 +416,7 @@
       <div class="toggle" role="group" aria-label="Play">
         <button type="button" id="btnFollow">Follow me</button>
         <button type="button" id="btnSeek">Hide and seek</button>
+        <button type="button" id="btnDance" title="Elmo sings a song and dances to it (turns on the spot)">Dance</button>
         <button type="button" id="btnCancelPlay">Cancel</button>
       </div>
       <div class="toggle lang" id="langToggle" role="group" aria-label="Brain language"></div>
@@ -511,6 +512,7 @@
     const statusEl = document.getElementById("status");
     const btnFollow = document.getElementById("btnFollow");
     const btnSeek = document.getElementById("btnSeek");
+    const btnDance = document.getElementById("btnDance");
     const btnCancelPlay = document.getElementById("btnCancelPlay");
     const langToggle = document.getElementById("langToggle");
     const restartBrainBtn = document.getElementById("restartBrainBtn");
@@ -584,6 +586,14 @@
     }
     btnFollow.addEventListener("click", () => setPlay("follow"));
     btnSeek.addEventListener("click", () => setPlay("seek"));
+    btnDance.addEventListener("click", async () => {
+      try {
+        await post("/api/play", { mode: "dance" });
+        statusEl.textContent = "Dance requested — Elmo sings and dances (Cancel stops the wheels)";
+      } catch (e) {
+        statusEl.textContent = "Dance error: " + e.message;
+      }
+    });
     btnCancelPlay.addEventListener("click", () => setPlay("idle"));
 
     function personaShortLabel(profile) {

@@ -1198,19 +1198,20 @@ class DriveBridge:
         return True
 
     def publish_play_cmd(self, mode: str) -> Dict[str, Any]:
-        """Start or stop follow/seek via robot/play/cmd."""
+        """Start or stop follow/seek, or ask for a dance, via robot/play/cmd."""
         mode = (mode or "idle").strip().lower()
         if mode in ("cancel", "stop"):
             mode = "idle"
-        if mode not in ("idle", "follow", "seek"):
-            raise ValueError("mode must be follow, seek, or idle")
+        if mode not in ("idle", "follow", "seek", "dance"):
+            raise ValueError("mode must be follow, seek, dance, or idle")
         if not self.client:
             raise RuntimeError(self._error or "mqtt not connected")
         body = {"mode": mode}
         topic = "robot/play/cmd"
         logger.info("MQTT send %s %s", topic, json.dumps(body))
         self.client.publish(topic, json.dumps(body), qos=1)
-        return {"ok": True, "mode": mode}
+        # A dance is one song long and run by the brain; it is not a play mode.
+        return {"ok": True, "mode": "idle" if mode == "dance" else mode, "requested": mode}
 
     def _hb_loop(self) -> None:
         while self._running:
@@ -1317,7 +1318,7 @@ class SpeedsRequest(BaseModel):
 
 
 class PlayRequest(BaseModel):
-    mode: str = Field(..., pattern="^(follow|seek|idle|stop|cancel)$")
+    mode: str = Field(..., pattern="^(follow|seek|dance|idle|stop|cancel)$")
 
 
 @app.on_event("startup")
